@@ -1,0 +1,25 @@
+server:
+  port: 8080
+  shutdown: graceful
+
+app:
+  version: ${APP_VERSION:local}
+
+spring:
+  application:
+    name: hello
+  datasource:
+    url: ${DB_URL:jdbc:h2:mem:hello;MODE=MSSQLServer;DB_CLOSE_DELAY=-1}
+    username: ${DB_USERNAME:sa}
+    password: ${DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: 5
+
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health

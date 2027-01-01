@@ -1,0 +1,63 @@
+name: Build and deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # Azure OIDC 로그인에 필요
+  contents: read
+
+concurrency:
+  group: deploy-study-app
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IMAGE: ${{ vars.ACR_NAME }}.azurecr.io/hello-java:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build image
+        run: docker build --build-arg APP_VERSION=${{ github.sha }} -t "$IMAGE" .
+
+      - name: Smoke test
+        run: |
+          docker run -d --name hello -p 8080:8080 "$IMAGE"
+          curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://localhost:8080/api/hello | grep "${{ github.sha }}"
+
+      - name: Azure login
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Push image
+        run: |
+          az acr login -n "${{ vars.ACR_NAME }}"
+          docker push "$IMAGE"
+
+      - name: Deploy
+        run: |
+          az config set extension.use_dynamic_install=yes_without_prompt
+          az containerapp update -n "${{ vars.APP_NAME }}" -g "${{ vars.RESOURCE_GROUP }}" \
+            --container-name "${{ vars.CONTAINER_NAME }}" --image "$IMAGE" -o none
+
+      - name: Verify
+        run: |
+          FQDN=$(az containerapp show -n "${{ vars.APP_NAME }}" -g "${{ vars.RESOURCE_GROUP }}" \
+            --query properties.configuration.ingress.fqdn -o tsv)
+          for i in $(seq 1 30); do
+            BODY=$(curl -sS -m 30 "https://$FQDN/api/hello" || true)
+            if grep -q "${{ github.sha }}" <<< "$BODY"; then
+              echo "OK: https://$FQDN -> $BODY"; exit 0
+            fi
+            echo "waiting... ($i)"; sleep 10
+          done
+          echo "::error::새 버전이 응답하지 않습니다. 리비전 상태와 system 로그를 확인하세요."
+          exit 1
